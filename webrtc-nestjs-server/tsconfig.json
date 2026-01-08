@@ -10,7 +10,7 @@
     "target": "es2017", // es5
     "sourceMap": true,
     "outDir": "./dist",
-    "baseUrl": "./",
+    // "baseUrl": "./",
     "typeRoots": ["./node_modules/@types"],
     "types": ["node"],
     "lib": ["es2015", "es2017", "dom"],

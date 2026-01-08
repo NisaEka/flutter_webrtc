@@ -1,31 +1,6 @@
-/*
- * MIT License
- *
- * Copyright (c) 2020 Nhan Cao
- *
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in all
- * copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- */
-
 import 'dart:async';
-
-import 'package:flutter_webrtc/webrtc.dart';
-
+import 'package:flutter/foundation.dart'; // for kIsWeb
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'device_info.dart';
 import 'turn.dart';
 import 'websocket.dart';
@@ -41,47 +16,39 @@ enum SignalingState {
   ConnectionError,
 }
 
-/*
- * callbacks for Signaling API.
- */
-typedef void SignalingStateCallback(SignalingState state);
-typedef void StreamStateCallback(MediaStream stream);
-typedef void OtherEventCallback(dynamic event);
-typedef void DataChannelMessageCallback(
+/// Callbacks
+typedef SignalingStateCallback = void Function(SignalingState state);
+typedef StreamStateCallback = void Function(MediaStream stream);
+typedef OtherEventCallback = void Function(dynamic event);
+typedef DataChannelMessageCallback = void Function(
     RTCDataChannel dc, RTCDataChannelMessage data);
-typedef void DataChannelCallback(RTCDataChannel dc);
+typedef DataChannelCallback = void Function(RTCDataChannel dc);
 
 class Signaling {
-  SimpleWebSocket _socket;
-  var _host;
-  var _port = 3000;
-  RTCPeerConnection peerConnection;
-  RTCDataChannel dataChannel;
-  var _remoteCandidates = [];
-  var _turnCredential;
+  final String _host;
+  final int _port = 3000;
 
-  MediaStream _localStream;
-  List<MediaStream> _remoteStreams;
-  SignalingStateCallback onStateChange;
-  StreamStateCallback onLocalStream;
-  StreamStateCallback onAddRemoteStream;
-  StreamStateCallback onRemoveRemoteStream;
-  OtherEventCallback onPeersUpdate;
-  OtherEventCallback onEventUpdate;
-  DataChannelMessageCallback onDataChannelMessage;
-  DataChannelCallback onDataChannel;
+  late SimpleWebSocket _socket;
+  late RTCPeerConnection peerConnection;
+  late RTCDataChannel dataChannel;
+  late MediaStream _localStream;
+  List<MediaStream> _remoteStreams = [];
+  List<RTCIceCandidate> _remoteCandidates = [];
+  Map<String, dynamic>? _turnCredential;
+
+  // Callbacks
+  SignalingStateCallback? onStateChange;
+  StreamStateCallback? onLocalStream;
+  StreamStateCallback? onAddRemoteStream;
+  StreamStateCallback? onRemoveRemoteStream;
+  OtherEventCallback? onPeersUpdate;
+  OtherEventCallback? onEventUpdate;
+  DataChannelMessageCallback? onDataChannelMessage;
+  DataChannelCallback? onDataChannel;
 
   Map<String, dynamic> _iceServers = {
     'iceServers': [
-      {'url': 'stun:stun.l.google.com:19302'},
-      /*
-       * turn server configuration example.
-      {
-        'url': 'turn:123.45.67.89:3478',
-        'username': 'change_to_real_user',
-        'credential': 'change_to_real_secret'
-      },
-       */
+      {'urls': 'stun:stun.l.google.com:19302'},
     ]
   };
 
@@ -108,295 +75,212 @@ class Signaling {
     'optional': [],
   };
 
-  Signaling(this._host);
+  Signaling(this._host );
 
-  close() {
-    if (_localStream != null) {
-      _localStream.dispose();
-      _localStream = null;
-    }
-
-    if (peerConnection != null) {
-      peerConnection.close();
-    }
-    if (_socket != null) _socket.close();
-  }
-
-  void switchCamera() {
-    if (_localStream != null) {
-      _localStream.getVideoTracks()[0].switchCamera();
-    }
-  }
-
-  void invite(String peerId, String media, useScreen) {
-    if (this.onStateChange != null) {
-      this.onStateChange(SignalingState.CallStateNew);
-    }
-
-    _createPeerConnection(peerId, media, useScreen, isHost: true).then((pc) {
-      peerConnection = pc;
-      if (media == 'data') {
-        _createDataChannel(peerId, pc);
-      }
-      _createOffer(peerId, pc, media);
-    });
-  }
-
-  void bye() {
-    if (_localStream != null) {
-      _localStream.dispose();
-      _localStream = null;
-    }
-
-    if (dataChannel != null) {
-      dataChannel.close();
-    }
-    if (peerConnection != null) {
-      peerConnection.close();
-    }
-
-    if (this.onStateChange != null) {
-      this.onStateChange(SignalingState.CallStateBye);
-    }
-    _remoteCandidates.clear();
-  }
-
-  void onMessage(tag, message) async {
-    switch (tag) {
-      case OFFER_EVENT:
-        {
-          var id = 'caller';
-          var description = message;
-          var media = 'call';
-
-          if (this.onStateChange != null) {
-            this.onStateChange(SignalingState.CallStateNew);
-          }
-
-          var pc = await _createPeerConnection(id, media, false);
-          peerConnection = pc;
-          await pc.setRemoteDescription(
-              RTCSessionDescription(description['sdp'], description['type']));
-          await _createAnswer(id, pc, media);
-          if (this._remoteCandidates.length > 0) {
-            _remoteCandidates.forEach((candidate) async {
-              await pc.addCandidate(candidate);
-            });
-            _remoteCandidates.clear();
-          }
-        }
-        break;
-      case ANSWER_EVENT:
-        {
-          var description = message;
-          var pc = peerConnection;
-          if (pc != null) {
-            await pc.setRemoteDescription(
-                RTCSessionDescription(description['sdp'], description['type']));
-          }
-        }
-        break;
-      case ICE_CANDIDATE_EVENT:
-        {
-          var candidateMap = message;
-          if (candidateMap != null) {
-            var pc = peerConnection;
-            RTCIceCandidate candidate = RTCIceCandidate(
-                candidateMap['candidate'],
-                candidateMap['sdpMid'],
-                candidateMap['sdpMLineIndex']);
-            if (pc != null) {
-              await pc.addCandidate(candidate);
-            } else {
-              _remoteCandidates.add(candidate);
-            }
-          }
-        }
-        break;
-      case CLIENT_ID_EVENT:
-        {
-          if (this.onEventUpdate != null) {
-            this.onEventUpdate({'clientId': 'Id: $message'});
-          }
-        }
-        break;
-      default:
-        break;
-    }
-  }
-
-  void connect() async {
-    var url = 'http://$_host:$_port';
+  /// Connect to WebSocket and setup ICE servers
+  Future<void> connect() async {
+    // For Web use ws://, Mobile use http://
+    final url = kIsWeb ? 'ws://$_host:$_port/socket.io' : 'http://$_host:$_port';
     _socket = SimpleWebSocket(url);
 
-    print('connect to $url');
-
-    if (_turnCredential == null) {
+    // TURN only on mobile (not supported on Web)
+    if (!kIsWeb && _turnCredential == null) {
       try {
-        _turnCredential = await getTurnCredential(_host, _port);
-        /*{
-            "username": "1584195784:mbzrxpgjys",
-            "password": "isyl6FF6nqMTB9/ig5MrMRUXqZg",
-            "ttl": 86400,
-            "uris": ["turn:127.0.0.1:19302?transport=udp"]
-          }
-        */
+        final turn = await getTurnCredential(_host, _port);
+        _turnCredential = Map<String, dynamic>.from(turn);
+
         _iceServers = {
           'iceServers': [
             {
-              'url': _turnCredential['uris'][0],
-              'username': _turnCredential['username'],
-              'credential': _turnCredential['password']
+              'urls': _turnCredential!['uris'][0],
+              'username': _turnCredential!['username'],
+              'credential': _turnCredential!['password'],
             },
           ]
         };
-      } catch (e) {}
+      } catch (e) {
+        print('TURN fetch failed: $e');
+      }
     }
 
     _socket.onOpen = () {
-      print('onOpen');
-      this?.onStateChange(SignalingState.ConnectionOpen);
+      onStateChange?.call(SignalingState.ConnectionOpen);
       print({'name': DeviceInfo.label, 'user_agent': DeviceInfo.userAgent});
     };
 
-    _socket.onMessage = (tag, message) {
-      print('Received data: $tag - $message');
-      this.onMessage(tag, message);
-    };
-
+    _socket.onMessage = (tag, message) => onMessage(tag, message);
     _socket.onClose = (int code, String reason) {
-      print('Closed by server [$code => $reason]!');
-      if (this.onStateChange != null) {
-        this.onStateChange(SignalingState.ConnectionClosed);
-      }
+      onStateChange?.call(SignalingState.ConnectionClosed);
     };
 
     await _socket.connect();
   }
 
-  Future<MediaStream> createStream(media, userScreen) async {
-    final Map<String, dynamic> mediaConstraints = {
+  /// Close all streams and connections
+  void close() {
+    _localStream.dispose();
+    peerConnection.close();
+    _socket.close();
+    _remoteStreams.clear();
+    _remoteCandidates.clear();
+  }
+
+  void switchCamera() {
+    _localStream.getVideoTracks().first.switchCamera();
+  }
+
+  /// Create local media stream
+  Future<MediaStream> createStream(String media, bool userScreen) async {
+    final mediaConstraints = {
       'audio': true,
       'video': {
         'mandatory': {
-          'minWidth':
-              '640', // Provide your own width, height and frame rate here
+          'minWidth': '640',
           'minHeight': '480',
           'minFrameRate': '30',
         },
         'facingMode': 'user',
         'optional': [],
+      },
+    };
+
+    _localStream = userScreen
+        ? await navigator.getDisplayMedia(mediaConstraints)
+        : await navigator.getUserMedia(mediaConstraints);
+
+    onLocalStream?.call(_localStream);
+    return _localStream;
+  }
+
+  /// Invite peer
+  Future<void> invite(String peerId, String media, bool useScreen) async {
+    onStateChange?.call(SignalingState.CallStateNew);
+
+    peerConnection =
+    await _createPeerConnection(peerId, media, useScreen, isHost: true);
+
+    if (media == 'data') await _createDataChannel(peerId, peerConnection);
+
+    await _createOffer(peerId, peerConnection, media);
+  }
+
+  /// Hangup
+  Future<void> bye() async {
+    _localStream.dispose();
+    dataChannel.close();
+    peerConnection.close();
+    onStateChange?.call(SignalingState.CallStateBye);
+    _remoteCandidates.clear();
+  }
+
+  /// Handle incoming signaling messages
+  void onMessage(String tag, dynamic message) async {
+    switch (tag) {
+      case OFFER_EVENT:
+        final id = 'caller';
+        final description = message;
+        peerConnection = await _createPeerConnection(id, 'call', false);
+        await peerConnection.setRemoteDescription(
+            RTCSessionDescription(description['sdp'], description['type']));
+        await _createAnswer(id, peerConnection, 'call');
+        break;
+
+      case ANSWER_EVENT:
+        await peerConnection.setRemoteDescription(
+            RTCSessionDescription(message['sdp'], message['type']));
+        break;
+
+      case ICE_CANDIDATE_EVENT:
+        if (message != null) {
+          final candidate = RTCIceCandidate(
+              message['candidate'], message['sdpMid'], message['sdpMLineIndex']);
+          peerConnection.addCandidate(candidate);
+        }
+        break;
+
+      case CLIENT_ID_EVENT:
+        onEventUpdate?.call({'clientId': 'Id: $message'});
+        break;
+    }
+  }
+
+  /// Private helper: create peer connection
+  Future<RTCPeerConnection> _createPeerConnection(
+      String id, String media, bool userScreen,
+      {bool isHost = false}) async {
+    if (media != 'data') await createStream(media, userScreen);
+
+    final pc = await createPeerConnection(_iceServers, _config);
+    if (media != 'data') pc.addStream(_localStream);
+
+    pc.onIceCandidate = (candidate) {
+      if (candidate != null) {
+        _send(ICE_CANDIDATE_EVENT, {
+          'isHost': isHost,
+          'candidate': {
+            'sdpMLineIndex': candidate.sdpMLineIndex ?? 0,
+            'sdpMid': candidate.sdpMid,
+            'candidate': candidate.candidate,
+          }
+        });
       }
     };
 
-    MediaStream stream = userScreen
-        ? await navigator.getDisplayMedia(mediaConstraints)
-        : await navigator.getUserMedia(mediaConstraints);
-    if (this.onLocalStream != null) {
-      this.onLocalStream(stream);
-    }
-    return stream;
-  }
-
-  _createPeerConnection(id, media, userScreen, {isHost = false}) async {
-    if (media != 'data') _localStream = await createStream(media, userScreen);
-    RTCPeerConnection pc = await createPeerConnection(_iceServers, _config);
-    if (media != 'data') pc.addStream(_localStream);
-    pc.onIceCandidate = (candidate) {
-      final iceCandidate = {
-        'sdpMLineIndex': candidate.sdpMlineIndex,
-        'sdpMid': candidate.sdpMid,
-        'candidate': candidate.candidate,
-      };
-      emitIceCandidateEvent(isHost, iceCandidate);
-    };
-
-    print('Turn on speaker phone');
-    _localStream.getAudioTracks()[0].enableSpeakerphone(true);
+    _localStream.getAudioTracks().first.enableSpeakerphone(true);
 
     pc.onIceConnectionState = (state) {
-      print('onIceConnectionState $state');
       if (state == RTCIceConnectionState.RTCIceConnectionStateClosed ||
           state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
         bye();
       }
     };
 
-    pc.onAddStream = (stream) {
-      if (this.onAddRemoteStream != null) this.onAddRemoteStream(stream);
-      //_remoteStreams.add(stream);
-    };
-
+    pc.onAddStream = (stream) => onAddRemoteStream?.call(stream);
     pc.onRemoveStream = (stream) {
-      if (this.onRemoveRemoteStream != null) this.onRemoveRemoteStream(stream);
-      _remoteStreams.removeWhere((it) {
-        return (it.id == stream.id);
-      });
+      onRemoveRemoteStream?.call(stream);
+      _remoteStreams.removeWhere((it) => it.id == stream.id);
     };
-
-    pc.onDataChannel = (channel) {
-      _addDataChannel(id, channel);
-    };
+    pc.onDataChannel = (channel) => _addDataChannel(id, channel);
 
     return pc;
   }
 
-  _addDataChannel(id, RTCDataChannel channel) {
-    channel.onDataChannelState = (e) {};
-    channel.onMessage = (RTCDataChannelMessage data) {
-      if (this.onDataChannelMessage != null)
-        this.onDataChannelMessage(channel, data);
-    };
+  /// Private: create or attach data channel
+  void _addDataChannel(String id, RTCDataChannel channel) {
+    channel.onDataChannelState = (_) {};
+    channel.onMessage = (data) => onDataChannelMessage?.call(channel, data);
     dataChannel = channel;
-
-    if (this.onDataChannel != null) this.onDataChannel(channel);
+    onDataChannel?.call(channel);
   }
 
-  _createDataChannel(id, RTCPeerConnection pc, {label: 'fileTransfer'}) async {
-    RTCDataChannelInit dataChannelDict = RTCDataChannelInit();
-    RTCDataChannel channel = await pc.createDataChannel(label, dataChannelDict);
+  Future<void> _createDataChannel(String id, RTCPeerConnection pc,
+      {String label = 'fileTransfer'}) async {
+    final channel = await pc.createDataChannel(label, RTCDataChannelInit());
     _addDataChannel(id, channel);
   }
 
-  _createOffer(String id, RTCPeerConnection pc, String media) async {
-    try {
-      RTCSessionDescription s =
-          await pc.createOffer(media == 'data' ? _dcConstraints : _constraints);
-      pc.setLocalDescription(s);
-
-      final description = {'sdp': s.sdp, 'type': s.type};
-      emitOfferEvent(id, description);
-    } catch (e) {
-      print(e.toString());
-    }
+  Future<void> _createOffer(
+      String id, RTCPeerConnection pc, String media) async {
+    final constraints = media == 'data' ? _dcConstraints : _constraints;
+    final s = await pc.createOffer(constraints);
+    await pc.setLocalDescription(s);
+    _send(OFFER_EVENT, {
+      'peerId': id,
+      'description': {'sdp': s.sdp, 'type': s.type}
+    });
   }
 
-  _createAnswer(String id, RTCPeerConnection pc, media) async {
-    try {
-      RTCSessionDescription s = await pc
-          .createAnswer(media == 'data' ? _dcConstraints : _constraints);
-      pc.setLocalDescription(s);
-
-      final description = {'sdp': s.sdp, 'type': s.type};
-      emitAnswerEvent(description);
-    } catch (e) {
-      print(e.toString());
-    }
+  Future<void> _createAnswer(
+      String id, RTCPeerConnection pc, String media) async {
+    final constraints = media == 'data' ? _dcConstraints : _constraints;
+    final s = await pc.createAnswer(constraints);
+    await pc.setLocalDescription(s);
+    _send(ANSWER_EVENT, {
+      'description': {'sdp': s.sdp, 'type': s.type}
+    });
   }
 
-  _send(event, data) {
+  void _send(String event, Map<String, dynamic> data) {
     _socket.send(event, data);
-  }
-
-  emitOfferEvent(peerId, description) {
-    _send(OFFER_EVENT, {'peerId': peerId, 'description': description});
-  }
-
-  emitAnswerEvent(description) {
-    _send(ANSWER_EVENT, {'description': description});
-  }
-
-  emitIceCandidateEvent(isHost, candidate) {
-    _send(ICE_CANDIDATE_EVENT, {'isHost': isHost, 'candidate': candidate});
   }
 }

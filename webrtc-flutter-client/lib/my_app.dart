@@ -57,7 +57,8 @@ class AppContent extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: CallScreen(ip: '192.168.68.107'),
+      body: CallScreen(ip: "http://localhost"),
+      // body: CallScreen(ip: '192.168.68.107'),
     );
   }
 

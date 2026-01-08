@@ -27,12 +27,13 @@ import 'package:meta/meta.dart';
 
 /// Environment declare here
 class Env {
-  Env._({@required this.apiBaseUrl});
+  Env._({required this.apiBaseUrl});
 
   final String apiBaseUrl;
 
   factory Env.dev() {
-    return Env._(apiBaseUrl: "https://api.github.com");
+    // return Env._(apiBaseUrl: "https://api.github.com");
+    return Env._(apiBaseUrl: "http://127.0.0.1:3000/");
   }
 }
 
@@ -42,12 +43,12 @@ class Config {
 
   static final Config instance = Config._private();
 
-  factory Config({Env environment}) {
+  factory Config({Env? environment}) {
     if (environment != null) {
       instance.env = environment;
     }
     return instance;
   }
 
-  Env env;
+  late Env env; // ❌ change to late
 }
